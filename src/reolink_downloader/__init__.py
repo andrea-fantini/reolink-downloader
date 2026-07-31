@@ -34,6 +34,7 @@ async def download_videos(
     end_time: datetime,
     output_dir: Path,
     lenses: list[str],
+    channel: int | None = None,
     debug: bool = False,
     limit: int | None = None,
 ) -> None:
@@ -48,6 +49,7 @@ async def download_videos(
         end_time: End of date range
         output_dir: Directory to save downloaded videos
         lenses: Lens names to download (keys of LENS_STREAMS, e.g. ["wide", "telephoto"])
+        channel: NVR/protocol channel index to use (default: first channel reported by the camera)
     """
     # Ensure output directory exists
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -61,16 +63,21 @@ async def download_videos(
         await host.get_host_data()
         print(f"Successfully connected to camera: {host.nvr_name}")
 
-        # Get the first available channel (usually 0 for single cameras)
         if not host.channels:
             print("Error: No channels found on camera")
-            return
-
-        # Dual-lens "single motion" cameras (e.g. TrackMix PoE) report only
-        # channel 0 in host.channels even though they have two lenses, so we
-        # always search on channel 0 and distinguish the lenses by stream name.
-        channel = host.channels[0]
+            return        
+        if channel is not None:
+            # User explicitly requested a channel (e.g. a specific camera on an NVR).
+            if channel not in host.channels:
+                print(f"Error: channel {channel} not found. Available: {host.channels}", file=sys.stderr)
+                return
+        else:
+            # Dual-lens "single motion" cameras (e.g. TrackMix PoE) report only
+            # channel 0 in host.channels even though they have two lenses, so we
+            # default to channel 0 and distinguish the lenses by stream name.
+            channel = host.channels[0]        
         print(f"Using channel: {channel}")
+
         print(f"Downloading lens(es): {', '.join(lenses)}")
 
         # Collect all VOD files, tagged with the lens they came from.
@@ -167,7 +174,7 @@ async def download_videos(
                         start=start_time_obj,
                         end=end_time_obj,
                         channel=download_channel,
-                        stream_type="mainStream",
+                        stream_type="subStream", #TODO Change to main
                     )
                     print(f"  Saved to: {written}")
                     downloaded += 1
@@ -246,13 +253,25 @@ def main():
         default="./downloads",
         help="Output directory for downloaded videos (default: ./downloads)",
     )
-    parser.add_argument(
+    lens_group = parser.add_mutually_exclusive_group()
+    lens_group.add_argument(
         "--lens",
         choices=["wide", "telephoto", "both"],
-        default="both",
+        default=None,
         help=(
-            "Which lens to download on dual-lens cameras like the TrackMix PoE "
-            "(default: both). Single-lens cameras only have 'wide'."
+            "Which lens to download on a dual-lens camera like the TrackMix PoE "
+            "connected directly, not via NVR (default: both). Mutually exclusive "
+            "with --channel."
+        ),
+    )
+    lens_group.add_argument(
+        "--channel",
+        type=int,
+        default=None,
+        help=(
+            "Raw NVR/protocol channel index to download from (default: first "
+            "channel reported by the camera/NVR). Use this to select a specific "
+            "camera on an NVR. Mutually exclusive with --lens."
         ),
     )
     parser.add_argument(
@@ -270,7 +289,14 @@ def main():
     args = parser.parse_args()
 
     # Expand the lens choice into the concrete list of lenses to download.
-    lenses = ["wide", "telephoto"] if args.lens == "both" else [args.lens]
+    if args.channel is not None:
+        # Raw channel mode: bypass lens-based channel translation entirely.
+        lenses = ["wide"]
+    elif args.lens is None:
+        # Neither flag given: preserve the old default behavior (both lenses).
+        lenses = ["wide", "telephoto"]
+    else:
+        lenses = ["wide", "telephoto"] if args.lens == "both" else [args.lens]
 
     # Parse date/time arguments
     try:
@@ -298,6 +324,7 @@ def main():
                 end_time=end_time,
                 output_dir=output_dir,
                 lenses=lenses,
+                channel=args.channel,
                 debug=args.debug,
                 limit=args.limit,
             )
